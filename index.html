@@ -269,7 +269,9 @@ const TYPES={
 const KEYORDER=['route','tourism','historic','natural','leisure','sport','landuse','amenity'];
 
 const OVERPASS=['https://overpass.openstreetmap.fr/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass.private.coffee/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
-const PNX='https://api.panoramax.xyz';
+// serveurs Panoramax rapides (IGN, OSM France) puis l'annuaire fédéré, plus complet mais parfois lent
+const PNX_FAST=['https://panoramax.ign.fr/api','https://panoramax.openstreetmap.fr/api'];
+const PNX_ALL='https://api.panoramax.xyz/api';
 const PNX_JS='https://cdn.jsdelivr.net/npm/@panoramax/web-viewer@4.4.0/build/index.js';
 const PNX_CSS='https://cdn.jsdelivr.net/npm/@panoramax/web-viewer@4.4.0/build/index.css';
 
@@ -479,21 +481,24 @@ function setupMap(c,R){
 async function loadPhotos(c,R){
   const box=$('photos');box.innerHTML='<p class="empty">Chargement des photos…</p>';
   photos=[];
-  try{
-    for(const span of [1.2,3,R]){
-      const dl=span/111,dg=span/(111*Math.cos(c.la*Math.PI/180));
-      const d=await getJSON(`${PNX}/api/search?bbox=${(c.lo-dg).toFixed(5)},${(c.la-dl).toFixed(5)},${(c.lo+dg).toFixed(5)},${(c.la+dl).toFixed(5)}&limit=100`);
-      const f=(d.features||[]).filter(x=>x.geometry&&x.assets);
-      if(f.length){
-        f.forEach(x=>x.d=km(c.la,c.lo,x.geometry.coordinates[1],x.geometry.coordinates[0]));
-        f.sort((a,b)=>a.d-b.d);
-        const per={};
-        photos=f.filter(x=>{const k=x.collection||'';per[k]=(per[k]||0)+1;return per[k]<=3}).slice(0,16);
-        break;
-      }
-    }
-  }catch(e){box.innerHTML='<p class="empty">Panoramax ne répond pas pour le moment.</p>';pnxViewer(c,null);return}
+  let fail=0;
+  // interroge un ou plusieurs serveurs Panoramax ; chaque photo garde l'adresse du serveur qui l'a fournie
+  const ask=(apis,span,ms)=>{
+    const dl=span/111,dg=span/(111*Math.cos(c.la*Math.PI/180));
+    const bb=`${(c.lo-dg).toFixed(5)},${(c.la-dl).toFixed(5)},${(c.lo+dg).toFixed(5)},${(c.la+dl).toFixed(5)}`;
+    return Promise.all(apis.map(api=>getJSON(`${api}/search?bbox=${bb}&limit=100`,{},ms).then(d=>(d.features||[]).map(f=>(f._api=api,f))).catch(()=>{fail++;return[]}))).then(a=>a.flat());
+  };
+  let f=[];
+  for(const span of [1.2,3,R]){f=await ask(PNX_FAST,span,12000);if(f.length||cur!==c)break}
+  if(!f.length&&cur===c){box.innerHTML='<p class="empty">Recherche élargie sur tout le réseau Panoramax (peut être lent)…</p>';f=await ask([PNX_ALL],R,45000)}
   if(cur!==c)return;
+  const ids=new Set();
+  f=f.filter(x=>x.geometry&&x.assets&&!ids.has(x.id)&&ids.add(x.id));
+  if(!f.length&&fail>=PNX_FAST.length+1){box.innerHTML='<p class="empty">Panoramax ne répond pas pour le moment. Réessaie un peu plus tard.</p>';pnxViewer(c,null);return}
+  f.forEach(x=>x.d=km(c.la,c.lo,x.geometry.coordinates[1],x.geometry.coordinates[0]));
+  f.sort((a,b)=>a.d-b.d);
+  const per={};
+  photos=f.filter(x=>{const k=x.collection||'';per[k]=(per[k]||0)+1;return per[k]<=3}).slice(0,16);
   if(!photos.length){
     box.innerHTML=`<p class="empty">Pas encore de photos Panoramax ici. <a href="https://panoramax.fr" target="_blank" rel="noopener">Tu pourrais être le premier à en partager !</a></p>`;
     pnxViewer(c,null);return;
@@ -509,7 +514,7 @@ async function loadPhotos(c,R){
 }
 $('photos').addEventListener('click',e=>{const b=e.target.closest('button[data-i]');if(b)openLb(+b.dataset.i)});
 let lbI=0;
-function pnxUrl(p){return `${PNX}/?focus=pic&pic=${p.id}&map=17/${p.geometry.coordinates[1]}/${p.geometry.coordinates[0]}`}
+function pnxUrl(p){return `${(p._api||PNX_ALL).replace(/\/api$/,'')}/?focus=pic&pic=${p.id}&map=17/${p.geometry.coordinates[1]}/${p.geometry.coordinates[0]}`}
 function openLb(i){
   lbI=i;const p=photos[i];if(!p)return;
   $('lbImg').src=(p.assets.sd||p.assets.thumb).href;
@@ -543,7 +548,7 @@ async function pnxViewer(c,p){
   try{await loadPnx()}catch(e){box.innerHTML=`<p style="padding:16px">Le visualiseur n'a pas pu se charger. <a href="${esc(pnxUrl(p))}" target="_blank" rel="noopener">Ouvrir sur Panoramax</a></p>`;return}
   if(cur!==c)return;
   const v=document.createElement('pnx-viewer');
-  v.setAttribute('endpoint',PNX+'/api');
+  v.setAttribute('endpoint',p._api||PNX_ALL);
   v.setAttribute('url-parameters','false');
   v.setAttribute('keyboard-shortcuts','false');
   v.setAttribute('focus','pic');
