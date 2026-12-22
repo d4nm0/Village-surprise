@@ -1,0 +1,28 @@
+name: Mise à jour des communes
+
+on:
+  schedule:
+    - cron: "17 3 2 * *" # le 2 de chaque mois, 3 h 17 UTC
+  workflow_dispatch: # bouton « Run workflow » dans l'onglet Actions
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install shapely
+      - name: Pré-calcul des critères (environ 45 min)
+        run: python scripts/build_communes.py --out data/communes.json
+      - name: Enregistrer le nouveau fichier
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/communes.json
+          if git diff --staged --quiet; then echo "Aucun changement"; else git commit -m "Mise à jour mensuelle des communes" && git push; fi
